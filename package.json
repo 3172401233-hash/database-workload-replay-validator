@@ -1,0 +1,20 @@
+{
+  "name": "database-workload-replay-validator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Offline, transaction-aware workload trace replay planner with connection allocation (no database connection)",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "replay-plan": "src/cli.js"
+  },
+  "scripts": {
+    "test": "node --test",
+    "plan": "node src/cli.js examples/workload-trace.json",
+    "acceptance": "node scripts/acceptance.mjs",
+    "acceptance:json": "node scripts/acceptance.mjs --json"
+  },
+  "license": "MIT"
+}

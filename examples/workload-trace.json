@@ -1,0 +1,232 @@
+{
+  "schemaVersion": "1.0",
+  "tool": "database-workload-replay-validator",
+  "description": "Sampled production workload trace used to demonstrate offline replay planning. The planner never connects to a database.",
+  "sampling": {
+    "rate": 0.5,
+    "method": "random-query",
+    "note": "Every second query was retained; global sequence numbers stay monotonic and transaction-local order is reconstructed from seq."
+  },
+  "parameterBaseline": {
+    "fp_select_user_by_id": [
+      { "params": [1001], "share": 0.6 },
+      { "params": [1002], "share": 0.4 }
+    ]
+  },
+  "events": [
+    {
+      "seq": 1,
+      "requestId": "q-user-1",
+      "ts": "2026-12-07T08:00:00.000Z",
+      "sessionId": "prod-session-1",
+      "type": "query",
+      "fingerprint": "fp_select_user_by_id",
+      "sql": "SELECT id, name, balance FROM users WHERE id = ?",
+      "params": [1001],
+      "status": "ok",
+      "durationMs": 3
+    },
+    {
+      "seq": 2,
+      "requestId": "tx-read-begin",
+      "ts": "2026-12-07T08:00:00.010Z",
+      "sessionId": "prod-session-2",
+      "type": "transaction_start",
+      "txnId": "txn-read-1",
+      "isolation": "REPEATABLE READ",
+      "readonly": true
+    },
+    {
+      "seq": 3,
+      "requestId": "tx-read-q1",
+      "ts": "2026-12-07T08:00:00.020Z",
+      "sessionId": "prod-session-2",
+      "type": "query",
+      "txnId": "txn-read-1",
+      "txnSeq": 1,
+      "fingerprint": "fp_count_orders",
+      "sql": "SELECT COUNT(*) FROM orders WHERE user_id = ?",
+      "params": [1001],
+      "status": "ok",
+      "durationMs": 8
+    },
+    {
+      "seq": 4,
+      "requestId": "tx-read-q2",
+      "ts": "2026-12-07T08:00:00.031Z",
+      "sessionId": "prod-session-2",
+      "type": "query",
+      "txnId": "txn-read-1",
+      "txnSeq": 2,
+      "fingerprint": "fp_list_active_users",
+      "sql": "SELECT id, name FROM users WHERE active = ? ORDER BY id",
+      "params": [true],
+      "status": "ok",
+      "durationMs": 12
+    },
+    {
+      "seq": 5,
+      "requestId": "tx-read-commit",
+      "ts": "2026-12-07T08:00:00.045Z",
+      "sessionId": "prod-session-2",
+      "type": "transaction_end",
+      "txnId": "txn-read-1",
+      "endKind": "commit"
+    },
+    {
+      "seq": 6,
+      "requestId": "tx-write-a-begin",
+      "ts": "2026-12-07T08:00:00.050Z",
+      "sessionId": "prod-session-3",
+      "type": "transaction_start",
+      "txnId": "txn-write-a",
+      "isolation": "READ COMMITTED",
+      "readonly": false
+    },
+    {
+      "seq": 7,
+      "requestId": "tx-write-b-begin",
+      "ts": "2026-12-07T08:00:00.052Z",
+      "sessionId": "prod-session-4",
+      "type": "transaction_start",
+      "txnId": "txn-write-b",
+      "isolation": "READ COMMITTED",
+      "readonly": false
+    },
+    {
+      "seq": 8,
+      "requestId": "wa-update",
+      "ts": "2026-12-07T08:00:00.060Z",
+      "sessionId": "prod-session-3",
+      "type": "query",
+      "txnId": "txn-write-a",
+      "txnSeq": 1,
+      "fingerprint": "fp_update_balance",
+      "sql": "UPDATE users SET balance = balance - ? WHERE id = ?",
+      "params": [50, 1001],
+      "status": "ok",
+      "durationMs": 5
+    },
+    {
+      "seq": 9,
+      "requestId": "wb-lock",
+      "ts": "2026-12-07T08:00:00.061Z",
+      "sessionId": "prod-session-4",
+      "type": "query",
+      "txnId": "txn-write-b",
+      "txnSeq": 1,
+      "fingerprint": "fp_select_user_for_update",
+      "sql": "SELECT id, balance FROM users WHERE id = ? FOR UPDATE",
+      "params": [1001],
+      "status": "ok",
+      "durationMs": 20
+    },
+    {
+      "seq": 10,
+      "requestId": "wa-insert-ledger",
+      "ts": "2026-12-07T08:00:00.070Z",
+      "sessionId": "prod-session-3",
+      "type": "query",
+      "txnId": "txn-write-a",
+      "txnSeq": 2,
+      "fingerprint": "fp_insert_ledger",
+      "sql": "INSERT INTO ledger (user_id, amount) VALUES (?, ?)",
+      "params": [1001, -50],
+      "status": "ok",
+      "durationMs": 4
+    },
+    {
+      "seq": 11,
+      "requestId": "wb-update",
+      "ts": "2026-12-07T08:00:00.080Z",
+      "sessionId": "prod-session-4",
+      "type": "query",
+      "txnId": "txn-write-b",
+      "txnSeq": 2,
+      "fingerprint": "fp_update_balance",
+      "sql": "UPDATE users SET balance = balance + ? WHERE id = ?",
+      "params": [20, 1002],
+      "status": "error",
+      "durationMs": 1200,
+      "error": {
+        "code": 1213,
+        "sqlState": "40001",
+        "message": "Deadlock found when trying to get lock; try restarting transaction"
+      }
+    },
+    {
+      "seq": 12,
+      "requestId": "wa-commit",
+      "ts": "2026-12-07T08:00:00.090Z",
+      "sessionId": "prod-session-3",
+      "type": "transaction_end",
+      "txnId": "txn-write-a",
+      "endKind": "commit"
+    },
+    {
+      "seq": 13,
+      "requestId": "wb-rollback",
+      "ts": "2026-12-07T08:00:00.095Z",
+      "sessionId": "prod-session-4",
+      "type": "transaction_end",
+      "txnId": "txn-write-b",
+      "endKind": "rollback"
+    },
+    {
+      "seq": 14,
+      "requestId": "q-autocommit-insert",
+      "ts": "2026-12-07T08:00:00.100Z",
+      "sessionId": "prod-session-5",
+      "type": "query",
+      "fingerprint": "fp_insert_audit",
+      "sql": "INSERT INTO audit_log (action, created_at) VALUES (?, NOW())",
+      "params": ["login"],
+      "status": "ok",
+      "durationMs": 2
+    },
+    {
+      "seq": 15,
+      "requestId": "q-show-lock-timeout",
+      "ts": "2026-12-07T08:00:00.110Z",
+      "sessionId": "prod-session-5",
+      "type": "query",
+      "sql": "SHOW VARIABLES LIKE 'innodb_lock_wait_timeout'",
+      "status": "ok",
+      "durationMs": 1
+    },
+    {
+      "seq": 16,
+      "requestId": "q-missing-sql",
+      "ts": "2026-12-07T08:00:00.120Z",
+      "sessionId": "prod-session-6",
+      "type": "query",
+      "status": "ok",
+      "durationMs": 0
+    },
+    {
+      "seq": 17,
+      "requestId": "q-fingerprint-only",
+      "ts": "2026-12-07T08:00:00.130Z",
+      "sessionId": "prod-session-6",
+      "type": "query",
+      "fingerprint": "fp_mystery_hash_9f3a2c",
+      "params": ["unknown"],
+      "status": "ok",
+      "durationMs": 0
+    },
+    {
+      "seq": 18,
+      "requestId": "failure-deadlock-event",
+      "ts": "2026-12-07T08:00:00.121Z",
+      "type": "failure",
+      "scope": "statement",
+      "refRequestId": "wb-update",
+      "txnId": "txn-write-b",
+      "error": {
+        "code": 1213,
+        "sqlState": "40001",
+        "message": "Deadlock found when trying to get lock; try restarting transaction"
+      }
+    }
+  ]
+}
