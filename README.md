@@ -7,7 +7,7 @@
 隔离级别、失败事件、采样元数据），完成：
 
 - 按捕获顺序恢复乱序事件，保证同一事务内语句顺序不变；
-- 重建事务边界、隔离级别与只读/读写属性；
+- 重建事务边界、隔离级别与只读/读写属性；对缺失的 `BEGIN/COMMIT/ROLLBACK` 物化可执行合成请求；
 - 把只读查询与写事务分配到隔离的读/写连接池，并对交织事务做连接着色；
 - 显式标记采样偏差、事务内缺序列、缺失 SQL / 未解析指纹、参数分布漂移、
   热参数倾斜、失败与事务中止等风险；
@@ -115,6 +115,17 @@ const report = runAcceptance({ replicas: 4 });
 4. 被标记为不可执行（缺 SQL / 指纹无法解析）的独立请求不分配连接；
    事务内被跳过的请求仍保留在连接的 `requestOrder` 中，执行器应使用 `executableOrder`。
 
+**缺失边界恢复**：规划器不会只在元数据中推断事务，而是把恢复出的边界变成计划中的可执行请求：
+
+- 只有 `txnId` 语句、没有任何边界事件时，在首条语句前插入合成 `BEGIN`，在末条语句后插入合成 `COMMIT`；
+- 有 `BEGIN` 但没有 `COMMIT/ROLLBACK` 时，在末条成员后插入合成 `ROLLBACK`，避免事务和锁跨重放阶段残留；
+- 有结束边界但缺少 `BEGIN` 时，在结束请求前插入合成 `BEGIN`。
+
+合成请求带 `syntheticBoundary: true` 与 `sqlSource: "synthetic-boundary"`，进入对应连接的
+`requestOrder`/`executableOrder`，并产生 `TXN_BOUNDARY_SYNTHESIZED` 标记。模拟器按事务首次进入队列
+成员计算尝试代次；死锁、锁超时或连接故障后始终从该事务的第一个队列成员（通常是合成 `BEGIN`）
+整事务重试，且重试次数严格受 `maxRetries` 限制。
+
 输出 `plan.connections[]` 包含 `connectionId`、`pool`、`txnIds`、`requestOrder`、
 `executableOrder` 与 `expectedFaults`；`plan.requests[]` 每个请求带 `kind`、`route`、
 `pool`、`connectionId`、`positionInTxn`、`replay.allowed/action/reasons`、
@@ -134,6 +145,7 @@ const report = runAcceptance({ replicas: 4 });
 - `LOCKING_READ` / `DDL_IMPLICIT_COMMIT` / `UNKNOWN_SQL_KIND`：锁读路由写池、
   DDL 隐式提交、无法分类语句保守路由；
 - `TXN_UNCLOSED` / `TXN_END_WITHOUT_BEGIN` / `TXN_BEGIN_WHILE_OPEN` / `TXN_BOUNDARY_INFERRED` /
+  `TXN_BOUNDARY_SYNTHESIZED` /
   `UNKNOWN_ISOLATION_LEVEL` / `READONLY_MODE_CONFLICT`：事务边界与隔离级别异常，
   以及只读标记与实际写/锁读语句矛盾（保守路由写池）；
 - `FAILURE_RECORDED` / `TXN_ABORTING_FAILURE` / `ORPHAN_FAILURE` / `CONNECTION_FAILURE`：
@@ -156,6 +168,9 @@ node --test
   录制的 MySQL 1213 死锁触发整事务重试；`SET` 后占位符到 `WHERE` 锁键的映射。
 - `test/pool-safety.test.js`：只读标记与写语句矛盾时强制写池、校验器拒绝写请求上读池连接、
   非夹具的乱序死锁+超时场景整事务重试恢复、只读流量与写流量连接隔离。
+- `test/transaction-boundaries.test.js`：只有 `txnId` 的乱序 trace 合成 `BEGIN/COMMIT` 并释放复用锁、
+  有 `BEGIN` 无结束时合成 `ROLLBACK`、无显式 `BEGIN` 的计划仍按 `maxRetries` 终止、
+  30 组随机乱序边界缺失 trace 的不变量与全事务恢复。
 - `test/acceptance-cli.test.js`：`src/cli.js acceptance --json` 与 `scripts/acceptance.mjs` 端到端退出码和报告。
 - `test/cli.test.js`：CLI 对示例 trace 的端到端输出、`--strict` 退出码、帮助文本。
 - `test/no-database.test.js`：扫描 `src/`，禁止数据库驱动与 socket 连接 API；

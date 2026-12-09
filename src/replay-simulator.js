@@ -233,7 +233,7 @@ export function simulateReplay(plan, options = {}) {
     };
   }
 
-  function failTransaction(connection, reason) {
+  function failTransaction(connection, reason, transactionId = connection.currentTxnId, requestId = connection.currentRequestId) {
     metrics.failedTransactions += 1;
     connection.status = 'failed';
     connection.cursor = connection.queue.length;
@@ -242,7 +242,8 @@ export function simulateReplay(plan, options = {}) {
     abortEvents.push({
       atMs: metrics.now,
       connectionId: connection.id,
-      txnId: connection.currentTxnId,
+      txnId: transactionId,
+      requestId,
       category: 'terminal',
       reason,
     });
@@ -275,17 +276,19 @@ export function simulateReplay(plan, options = {}) {
     const canRetry = retryable && isTransactional && attempt - 1 < config.maxRetries;
 
     if (!canRetry) {
-      failTransaction(connection, reason);
+      failTransaction(connection, reason, transactionId, connection.currentRequestId);
       return;
     }
 
     const delayMs = backoffDelay(attempt);
     metrics.retries += 1;
+    connection.attempts.set(transactionId, attempt + 1);
     retryEvents.push({
       atMs: metrics.now,
       connectionId: connection.id,
       txnId: transactionId,
       attempt,
+      nextAttempt: attempt + 1,
       delayMs,
       category,
       code,
@@ -377,15 +380,16 @@ export function simulateReplay(plan, options = {}) {
     const transactionId = request.txnId ?? `autocommit:${connection.id}:${requestId}`;
     connection.currentTxnId = transactionId;
 
-    if (request.kind === 'tx-begin' && request.txnId) {
-      const attempt = (connection.attempts.get(request.txnId) ?? 0) + 1;
-      connection.attempts.set(request.txnId, attempt);
-      metrics.transactionAttempts += 1;
-    } else if (request.txnId && !connection.attempts.has(request.txnId)) {
+    const firstTransactionIndex = request.txnId
+      ? connection.queue.findIndex((queuedId) => requestsById.get(queuedId)?.txnId === request.txnId)
+      : -1;
+    const isFirstRequestInTransaction = request.txnId && firstTransactionIndex === connection.cursor;
+    if (request.txnId && !connection.attempts.has(request.txnId)) {
       connection.attempts.set(request.txnId, 1);
+    }
+    if (isFirstRequestInTransaction) {
       metrics.transactionAttempts += 1;
     }
-
     const attempt = request.txnId ? connection.attempts.get(request.txnId) ?? 1 : 1;
     const chaos = config.chaos.find((item) => item.requestId === requestId && Number(item.onAttempt ?? 1) === attempt);
     if (chaos) {

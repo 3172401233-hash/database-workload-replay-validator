@@ -442,6 +442,151 @@ function reconstructTransactions(requests, requestById, bag) {
   return transactions;
 }
 
+function createSyntheticBoundaryRequest({ id, transaction, kind, order }) {
+  const hint = kind === 'tx-begin' ? 'begin' : kind === 'tx-commit' ? 'commit' : 'rollback';
+  const sql = synthesizeControlSql(hint, {
+    isolation: transaction.isolation,
+    readonly: transaction.readonly,
+  });
+
+  return {
+    id,
+    requestId: id,
+    seq: null,
+    order,
+    ts: null,
+    sessionId: transaction.sessionId,
+    fingerprint: null,
+    sql,
+    sqlSource: 'synthetic-boundary',
+    params: null,
+    kind,
+    route: 'tx',
+    txnId: transaction.txnId,
+    txnSeq: null,
+    isolation: transaction.isolation,
+    isolationRaw: transaction.isolationRaw,
+    readonly: typeof transaction.readonlyExplicit === 'boolean'
+      ? transaction.readonlyExplicit
+      : transaction.readonly,
+    durationMs: 0,
+    lockHints: null,
+    positionInTxn: null,
+    pool: null,
+    connectionId: null,
+    markerCodes: [C.TXN_BOUNDARY_SYNTHESIZED],
+    replay: { allowed: true, action: 'execute', reasons: [] },
+    expectedOutcome: { status: 'ok' },
+    postAbort: false,
+    syntheticBoundary: true,
+  };
+}
+
+function synthesizeMissingBoundaries(requests, requestById, transactions, bag) {
+  const transactionsById = new Map(transactions.map((transaction) => [transaction.txnId, transaction]));
+  const boundaryPlans = new Map();
+
+  for (const transaction of transactions) {
+    const members = transaction.requestIds
+      .map((id) => requestById.get(id))
+      .filter(Boolean);
+    const hasBegin = members.some((request) => request.kind === 'tx-begin');
+    const hasTerminal = members.some(
+      (request) => request.kind === 'tx-commit' || request.kind === 'tx-rollback',
+    );
+    const addBegin = !hasBegin;
+    const addTerminal = !hasTerminal;
+    const terminalKind = hasBegin ? 'tx-rollback' : 'tx-commit';
+
+    boundaryPlans.set(transaction.txnId, { addBegin, addTerminal, terminalKind });
+
+    if (addBegin || addTerminal) {
+      bag.add(
+        C.TXN_BOUNDARY_SYNTHESIZED,
+        'info',
+        `Transaction ${transaction.txnId} is missing ${[
+          addBegin ? 'a BEGIN' : null,
+          addTerminal ? `a ${terminalKind === 'tx-commit' ? 'COMMIT' : 'ROLLBACK'}` : null,
+        ].filter(Boolean).join(' and ')} in the recovered trace; executable boundary request(s) are synthesized on the pinned connection so transaction state and locks close exactly once.`,
+        {
+          scope: 'transaction',
+          refId: transaction.txnId,
+          synthesizedBegin: addBegin,
+          synthesizedTerminal: addTerminal,
+          terminalKind: addTerminal ? terminalKind : null,
+        },
+      );
+    }
+  }
+
+  const orderedRequests = [];
+  for (const request of requests) {
+    const transaction = request.txnId ? transactionsById.get(request.txnId) : null;
+    const boundaryPlan = transaction ? boundaryPlans.get(transaction.txnId) : null;
+    const isFirstMember = Boolean(transaction && request.id === transaction.requestIds[0]);
+    const isLastMember = Boolean(
+      transaction && request.id === transaction.requestIds[transaction.requestIds.length - 1],
+    );
+
+    if (transaction && boundaryPlan?.addBegin && isFirstMember) {
+      const syntheticId = `__synthetic-boundary__:${transaction.txnId}:begin`;
+      const syntheticRequest = createSyntheticBoundaryRequest({
+        id: syntheticId,
+        transaction,
+        kind: 'tx-begin',
+        order: request.order,
+      });
+      requestById.set(syntheticId, syntheticRequest);
+      orderedRequests.push(syntheticRequest);
+    }
+
+    orderedRequests.push(request);
+
+    if (transaction && boundaryPlan?.addTerminal && isLastMember) {
+      const terminalSuffix = boundaryPlan.terminalKind === 'tx-commit' ? 'commit' : 'rollback';
+      const syntheticId = `__synthetic-boundary__:${transaction.txnId}:${terminalSuffix}`;
+      const syntheticRequest = createSyntheticBoundaryRequest({
+        id: syntheticId,
+        transaction,
+        kind: boundaryPlan.terminalKind,
+        order: request.order,
+      });
+      requestById.set(syntheticId, syntheticRequest);
+      orderedRequests.push(syntheticRequest);
+    }
+  }
+
+  orderedRequests.forEach((request, index) => {
+    request.order = index;
+  });
+
+  requests.length = 0;
+  requests.push(...orderedRequests);
+
+  for (const transaction of transactions) {
+    const members = requests.filter((request) => request.txnId === transaction.txnId);
+    transaction.requestIds = members.map((request) => request.id);
+    transaction.startOrder = members[0]?.order ?? null;
+    transaction.endOrder = members.length > 0 ? members[members.length - 1].order : null;
+    transaction.startRequestId = members.find((request) => request.kind === 'tx-begin')?.id
+      ?? transaction.startRequestId;
+    transaction.endRequestId = members.find(
+      (request) => request.kind === 'tx-commit' || request.kind === 'tx-rollback',
+    )?.id ?? transaction.endRequestId;
+
+    members.forEach((request, index) => {
+      request.positionInTxn = index + 1;
+    });
+
+    const boundaryPlan = boundaryPlans.get(transaction.txnId);
+    if (boundaryPlan?.addTerminal) {
+      transaction.outcome = boundaryPlan.terminalKind === 'tx-commit' ? 'committed' : 'rolled-back';
+      transaction.boundarySynthesized = true;
+    }
+    if (boundaryPlan?.addBegin) transaction.beginSynthesized = true;
+  }
+}
+
 function markAbortingFailure(transaction, atRequest, requestById, bag) {
   if (!transaction) return;
   const atOrder = atRequest ? atRequest.order : transaction.abortingFailureAtOrder;
@@ -592,6 +737,8 @@ function serializeTransaction(transaction) {
     orderSpan: [transaction.startOrder, transaction.endOrder],
     requestIds: transaction.requestIds,
     statementCount: transaction.requestIds.length,
+    beginSynthesized: Boolean(transaction.beginSynthesized),
+    boundarySynthesized: Boolean(transaction.boundarySynthesized),
     gapPositions: transaction.gapPositions,
     sampled: transaction.sampled,
     hasWrite: transaction.hasWrite,
@@ -628,6 +775,7 @@ export function planReplay(input, options = {}) {
   }
 
   const transactions = reconstructTransactions(requests, requestById, bag);
+  synthesizeMissingBoundaries(requests, requestById, transactions, bag);
   attachFailures(failureRecords, requests, requestById, transactions, bag);
   applySampling(trace, transactions, bag);
 
