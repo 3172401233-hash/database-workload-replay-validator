@@ -103,6 +103,9 @@ const report = runAcceptance({ replicas: 4 });
 1. **池分离**：普通 `SELECT`/`SHOW`/`EXPLAIN` 路由到 `read` 池；`INSERT/UPDATE/DELETE/DDL`、
    `SELECT ... FOR UPDATE/FOR SHARE` 路由到 `write` 池；只读事务整体固定到读池，
    读写事务（含写语句、锁读或显式 `readonly:false`）固定到写池。
+   若 trace 把一个含写语句/锁读/DDL 的事务显式标成 `readonly:true`（标签与实际语句矛盾），
+   实际语句种类优先，整个事务仍固定到写池，并产生 `READONLY_MODE_CONFLICT` 标记；
+   `validateReplayPlan` 还会对任何把写/锁读语句放到读池连接的计划报 `WRITE_ON_READ_POOL`。
 2. **事务钉连接**：每个事务是一个不可拆分的分配单元，其 `BEGIN → 语句… → COMMIT/ROLLBACK`
    全部落在同一连接，且 `requestOrder` 按原始顺序排列。
 3. **交织即并发**：以排序后的序号区间 `[firstOrder, lastOrder]` 作为单元跨度，
@@ -131,7 +134,8 @@ const report = runAcceptance({ replicas: 4 });
 - `LOCKING_READ` / `DDL_IMPLICIT_COMMIT` / `UNKNOWN_SQL_KIND`：锁读路由写池、
   DDL 隐式提交、无法分类语句保守路由；
 - `TXN_UNCLOSED` / `TXN_END_WITHOUT_BEGIN` / `TXN_BEGIN_WHILE_OPEN` / `TXN_BOUNDARY_INFERRED` /
-  `UNKNOWN_ISOLATION_LEVEL`：事务边界与隔离级别异常；
+  `UNKNOWN_ISOLATION_LEVEL` / `READONLY_MODE_CONFLICT`：事务边界与隔离级别异常，
+  以及只读标记与实际写/锁读语句矛盾（保守路由写池）；
 - `FAILURE_RECORDED` / `TXN_ABORTING_FAILURE` / `ORPHAN_FAILURE` / `CONNECTION_FAILURE`：
   失败关联、可能中止事务的死锁/序列化失败（如 MySQL 1213、SQLSTATE 40001/40P01/25P02）、
   无法关联的失败与连接级故障。
@@ -150,6 +154,8 @@ node --test
   失败事件关联与事务中止传播；隔离级别别名与未知值。
 - `test/replay-simulator.test.js`：4 副本量化门禁；单副本死锁/超时/连接故障的确定性恢复；
   录制的 MySQL 1213 死锁触发整事务重试；`SET` 后占位符到 `WHERE` 锁键的映射。
+- `test/pool-safety.test.js`：只读标记与写语句矛盾时强制写池、校验器拒绝写请求上读池连接、
+  非夹具的乱序死锁+超时场景整事务重试恢复、只读流量与写流量连接隔离。
 - `test/acceptance-cli.test.js`：`src/cli.js acceptance --json` 与 `scripts/acceptance.mjs` 端到端退出码和报告。
 - `test/cli.test.js`：CLI 对示例 trace 的端到端输出、`--strict` 退出码、帮助文本。
 - `test/no-database.test.js`：扫描 `src/`，禁止数据库驱动与 socket 连接 API；

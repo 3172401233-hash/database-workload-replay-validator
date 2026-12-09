@@ -18,7 +18,7 @@ function shuffle(array, random) {
 }
 
 export function buildAcceptanceTrace(options = {}) {
-  const replicas = Math.max(1, Number(options.replicas ?? 4));
+  const replicas = Math.max(1, Math.floor(Number(options.replicas ?? 4) || 4));
   const seed = Number(options.seed ?? 20261209);
   const random = seededRandom(seed);
   const waves = new Map();

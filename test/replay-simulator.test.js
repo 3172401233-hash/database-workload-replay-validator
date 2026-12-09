@@ -97,3 +97,13 @@ test('lock key extraction maps placeholders after SET clauses to the WHERE key',
   });
   assert.deepEqual(plainRead, []);
 });
+
+test('runAcceptance aligns replica gates with a supplied trace metadata', () => {
+  const trace = buildAcceptanceTrace({ replicas: 2, seed: 20261209 });
+  const report = runAcceptance({ trace });
+  assert.equal(report.ok, true, report.checks.filter((check) => !check.pass).map((check) => check.detail).join('\n'));
+  assert.equal(report.scenario.replicas, 2);
+  assert.equal(report.scenario.events, 54);
+  assert.equal(report.comparison.deadlocks.baseline, 2);
+  assert.equal(report.comparison.transactionAwareReplay.metrics.retries, 8);
+});

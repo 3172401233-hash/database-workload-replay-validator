@@ -51,6 +51,10 @@ export function runAcceptance(options = {}) {
 
   const trace = options.trace
     ?? buildAcceptanceTrace({ replicas: config.replicas, seed: config.seed });
+  if (options.trace && options.replicas === undefined
+    && Number.isInteger(trace.replicas) && trace.replicas > 0) {
+    config.replicas = trace.replicas;
+  }
   const plan = planReplay(trace);
   const validation = validateReplayPlan(plan);
 

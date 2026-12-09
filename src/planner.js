@@ -411,11 +411,31 @@ function reconstructTransactions(requests, requestById, bag) {
     transaction.hasWrite = memberRequests.some(
       (request) => request.kind === 'write' || request.kind === 'ddl' || request.kind === 'locking-read',
     );
-    if (transaction.readonlyExplicit === true) transaction.readonly = true;
-    else if (transaction.readonlyExplicit === false) transaction.readonly = false;
-    else transaction.readonly = transaction.hasWrite
-      ? false
-      : (memberRequests.some((request) => request.kind === 'read') ? true : null);
+    if (transaction.readonlyExplicit === true && transaction.hasWrite) {
+      transaction.readonly = false;
+      bag.add(
+        C.READONLY_MODE_CONFLICT,
+        'warning',
+        `Transaction ${transaction.txnId} is declared read-only but contains write, locking-read or DDL statement(s); the actual statement kinds win and the whole transaction is pinned to the write pool so writes can never share a read-pool connection.`,
+        {
+          scope: 'transaction',
+          refId: transaction.txnId,
+          declaredReadonly: true,
+          hasWrite: true,
+          writeRequestIds: memberRequests
+            .filter((request) => request.kind === 'write' || request.kind === 'ddl' || request.kind === 'locking-read')
+            .map((request) => request.id),
+        },
+      );
+    } else if (transaction.readonlyExplicit === true) {
+      transaction.readonly = true;
+    } else if (transaction.readonlyExplicit === false) {
+      transaction.readonly = false;
+    } else {
+      transaction.readonly = transaction.hasWrite
+        ? false
+        : (memberRequests.some((request) => request.kind === 'read') ? true : null);
+    }
     transaction.routePool = transaction.readonly === true ? 'read' : 'write';
   }
 
@@ -564,6 +584,7 @@ function serializeTransaction(transaction) {
     isolationRaw: transaction.isolationRaw,
     isolationKnown: transaction.isolationKnown,
     readonly: transaction.readonly,
+    readonlyDeclared: transaction.readonlyExplicit,
     routePool: transaction.routePool,
     outcome: transaction.outcome,
     startRequestId: transaction.startRequestId,

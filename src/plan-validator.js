@@ -37,6 +37,19 @@ export function validateReplayPlan(plan) {
         message: `Request ${request.id} is in pool ${request.pool} but connection ${connection.connectionId} belongs to ${connection.pool}.`,
       });
     }
+
+    const writeLikeKind = request.kind === 'write'
+      || request.kind === 'ddl'
+      || request.kind === 'locking-read';
+    if (connection && connection.pool === 'read' && writeLikeKind) {
+      violations.push({
+        code: 'WRITE_ON_READ_POOL',
+        severity: 'error',
+        refId: request.id,
+        message: `Write/locking statement ${request.id} (kind ${request.kind}) is assigned to read-pool connection ${connection.connectionId}; read and write traffic must stay isolated.`,
+        details: { kind: request.kind, connectionId: connection.connectionId },
+      });
+    }
   }
 
   for (const transaction of plan.transactions ?? []) {
